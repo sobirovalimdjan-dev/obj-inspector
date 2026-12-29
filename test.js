@@ -1,0 +1,23 @@
+const test=require('node:test')
+const assert=require('node:assert/strict')
+const inspect=require('./inspector')
+const v="v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\n"
+const run=s=>inspect(v+s)
+test('closed tetrahedron',()=>{
+ const r=run('f 1 3 2\nf 1 2 4\nf 2 3 4\nf 3 1 4')
+ assert.deepEqual([r.total,r.boundary,r.valid],[0,0,4])
+})
+test('relative references and slash syntax',()=>assert.equal(run('f -4/1 -3//1 -2/3/4').boundary,3))
+test('polygon, materials, comments and continuation',()=>{
+ const r=run('usemtl a\r\nf 1 2 \\\r\n 3 4 # ok')
+ assert.deepEqual([r.triangles,r.materials,r.boundary],[2,1,4])
+})
+test('invalid indices',()=>assert.equal(run('f 1 2 0\nf 1 2 -5\nf 1 x 3\nf 1 2 10').counts.index,4))
+test('invalid coordinates preserve numbering',()=>assert.equal(run('v a b c\nv 2 2 2\nf 1 2 6').valid,1))
+test('duplicate faces excluded',()=>assert.equal(run('f 1 2 3\nf 3 2 1').counts.duplicate,1))
+test('shared edge direction',()=>assert.equal(run('f 1 2 3\nf 1 2 4').winding,1))
+test('three faces on one edge',()=>assert.equal(run('v 1 2 3\nf 1 2 3\nf 2 1 4\nf 1 2 5').nonmanifold,1))
+test('zero area and repeated index',()=>assert.deepEqual(run('v 2 0 0\nf 1 2 5\nf 1 1 3').counts,{area:1,repeat:1}))
+test('no polygons',()=>assert.equal(inspect('#').counts.empty,1))
+test('bounded details',()=>{const r=run('f 1 2\n'.repeat(550));assert.equal(r.total,550);assert.equal(r.issues.length,500)})
+test('line references',()=>assert.equal(run('f 1 2 3\nf 3 2 1').issues[0].detail,'5'))

@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="uz"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OBJ Inspector · 3ds Max / SketchUp</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f2;color:#172e30;font:16px/1.5 system-ui,sans-serif}
+main{max-width:980px;margin:auto;padding:24px}header,.bar{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+header{border-bottom:1px solid #ccd6d1;padding-bottom:18px}b{letter-spacing:.06em}b span{color:#087868}
+h1{font-size:clamp(30px,5vw,54px);line-height:1.07;letter-spacing:-.045em;margin:42px 0 14px}p{max-width:740px}
+button,select{font:inherit;font-weight:600;border:1px solid #bacdc6;background:white;padding:9px 16px;border-radius:9px;color:inherit;cursor:pointer}
+button:hover,select:hover{border-color:#087868}#zone{margin:30px 0 15px;padding:34px 26px;background:#103b3d;color:white;border-radius:18px;display:flex;align-items:center;gap:30px}
+#zone.over{outline:4px solid #2bc899}svg{width:105px;flex:none}#zone button{background:#97f3ca;border:none;color:#103b3d}
+#zone p{margin:10px 0;color:#d5eae5}#status{font-weight:600;overflow-wrap:anywhere}
+#grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin:18px 0}
+article{background:white;border-radius:12px;padding:16px;color:#3b5a56;font-size:14px}strong{display:block;font-size:26px;color:#103b3d}
+table{width:100%;text-align:left;border-collapse:collapse;background:white}td,th{padding:10px;border-bottom:1px solid #dce6df;overflow-wrap:anywhere}th{background:#dfebe5}
+footer{margin:30px 0;color:#49615e;font-size:14px}#out{border-top:1px solid #ccd6d1;margin-top:22px}
+@media(max-width:550px){svg{display:none}main{padding:16px}#zone{padding:22px}td,th{font-size:13px;padding:7px}}
+</style>
+<main>
+<header><b><span>◇</span> OBJ INSPECTOR</b><select id="lang" aria-label="Language"><option value="uz">O‘zbekcha</option><option value="en">English</option></select></header>
+<h1 id="title"></h1><p id="intro"></p>
+<div id="zone">
+<svg viewBox="0 0 112 122" fill="none" stroke="#9af4cf" stroke-width="2" aria-hidden="true"><path d="M56 5 105 32V88L56 116 7 88V32Z M7 32 56 60 105 32M56 60V116M7 32 56 116 105 32"/><path stroke-dasharray="4 5" d="M56 5V60M7 88 105 88"/><circle cx="56" cy="60" r="5" fill="#9af4cf"/></svg>
+<div><button id="open"></button><input id="file" type="file" accept=".obj" hidden><p id="hint"></p><small>Wavefront OBJ · 15 MiB</small></div></div>
+<div class="bar"><button id="demo"></button><span id="status" role="status"></span></div>
+<section id="out" hidden><div class="bar"><h2 id="summary"></h2><button id="save"></button></div><div id="grid"></div><p id="note"></p><table id="table"></table></section>
+<footer id="foot"></footer>
+</main>
+<script type="text/plain" id="core">// SPDX-License-Identifier: MIT
+// Wavefront OBJ polygon checks. Edges use vertex indices, not rounded coordinates.
+function inspectOBJ(text) {
+  const verts=[], edges=new Map(), seen=new Map(), issues=[], counts={}
+  let faces=0, valid=0, boundary=0, nonmanifold=0, winding=0, tris=0, materials=new Set()
+  const add=(code,line,detail='')=>{
+    counts[code]=(counts[code]||0)+1
+    if(issues.length<500) issues.push({code,line,detail:String(detail)})
+  }
+  function face(tokens,line){
+    faces++
+    if(tokens.length<3) return add('short',line)
+    const ids=[]
+    for(const value of tokens){
+      const raw=value.split('/')[0], n=Number(raw)
+      const id=n<0?verts.length+n:n-1
+      if(!/^[+-]?\d+$/.test(raw)||!Number.isSafeInteger(n)||!n||!verts[id])
+        return add('index',line,value.slice(0,48))
+      ids.push(id)
+    }
+    if(new Set(ids).size!==ids.length) return add('repeat',line)
+    // Newell area vector, computed relative to the first vertex.
+    const a=verts[ids[0]]
+    let x=0,y=0,z=0
+    for(let i=1;i<ids.length-1;i++){
+      const b=verts[ids[i]], c=verts[ids[i+1]]
+      const u=b.map((v,k)=>v-a[k]), v=c.map((v,k)=>v-a[k])
+      x+=u[1]*v[2]-u[2]*v[1]
+      y+=u[2]*v[0]-u[0]*v[2]
+      z+=u[0]*v[1]-u[1]*v[0]
+    }
+    if(!Number.isFinite(Math.hypot(x,y,z))) return add('range',line)
+    if(x===0&&y===0&&z===0) return add('area',line)
+    const key=ids.slice().sort((a,b)=>a-b).join(',')
+    if(seen.has(key)) return add('duplicate',line,seen.get(key))
+    seen.set(key,line)
+    valid++; tris+=ids.length-2
+    for(let i=0;i<ids.length;i++){
+      const a=ids[i], b=ids[(i+1)%ids.length], dir=a<b?1:-1
+      const key=(Math.min(a,b)+1)+'–'+(Math.max(a,b)+1)
+      const e=edges.get(key)
+      if(e){ e.n++; e.sum+=dir }
+      else edges.set(key,{n:1,sum:dir,line})
+    }
+  }
+  let start=0, pending='', line=0
+  for(const row of text.split(/\r\n?|\n/)){
+    line++
+    if(!pending) start=line
+    const s=row.split('#',1)[0].trim()
+    if(s.endsWith('\\')){pending+=s.slice(0,-1)+' ';continue}
+    const [type,...t]=(pending+s).trim().split(/\s+/)
+    pending=''
+    if(type==='v'){
+      const p=t.slice(0,3).map(Number)
+      if(p.length!==3||!p.every(Number.isFinite)){
+        verts.push(null);add('vertex',start)
+      }else verts.push(p)
+    }else if(type==='f') face(t,start)
+    else if(type==='usemtl'&&t.length) materials.add(t.join(' '))
+  }
+  if(pending) add('unfinished',start)
+  if(!faces) add('empty',0)
+  for(const [key,e] of edges){
+    if(e.n===1) boundary++
+    else if(e.n>2){nonmanifold++;add('edge',e.line,key)}
+    else if(e.sum!==0){winding++;add('direction',e.line,key)}
+  }
+  return {vertices:verts.length,faces,valid,triangles:tris,materials:materials.size,
+    boundary,nonmanifold,winding,counts,issues,total:Object.values(counts).reduce((a,b)=>a+b,0)}
+}
+if(typeof module!=='undefined') module.exports=inspectOBJ
+else self.onmessage=async ({data})=>{
+  try{self.postMessage({report:inspectOBJ(await data.text())})}
+  catch{self.postMessage({error:true})}
+}
+</script>
+<script>
+const $=id=>document.getElementById(id)
+let report,worker,name='',state='',lang='uz'
+const tr=(uz,en)=>lang==='uz'?uz:en
+function paint(){
+ document.documentElement.lang=lang
+ const labels={
+ title:tr('Model geometriyasini tekshiring','Check your model geometry'),
+ intro:tr('3ds Max yoki SketchUp’dan OBJ formatida eksport qiling. Faylni tanlang va tuzatish kerak bo‘lgan satrlarni ko‘ring.','Export a Wavefront OBJ from 3ds Max or SketchUp. Choose the file to see which lines need attention.'),
+ open:tr('OBJ fayl tanlash','Choose OBJ file'),hint:tr('Yoki faylni shu yerga tashlang. Tahlil kompyuteringizda bajariladi.','Or drop a file here. The analysis runs locally.'),
+ demo:tr('Namunani tekshirish','Run sample'),save:tr('JSON hisobotini saqlash','Save JSON report'),
+ foot:tr('Ochiq qirralar tekis yuzalar uchun tabiiy. Yopiq jism kerak bo‘lsa, ularni tekshiring. UV koordinatalari va teksturalar tekshirilmaydi.','Boundary edges are normal on open surfaces. Review them if you need a closed solid. UVs and textures are outside this check.')}
+ for(const k in labels) $(k).textContent=labels[k]
+ $('status').textContent=({busy:tr('Tekshirilmoqda…','Checking…'),bad:tr('15 MiB gacha bo‘lgan .obj faylni tanlang.','Choose an .obj file up to 15 MiB.'),fail:tr('Faylni o‘qib bo‘lmadi.','Could not read file.'),done:name})[state]||''
+ $('out').hidden=!report
+ if(!report)return
+ $('summary').textContent=tr('Topilgan muammolar','Issues found')+' · '+report.total
+ const keys=['vertices','faces','valid','triangles','materials','boundary']
+ const titles=tr(['Nuqtalar','Yuzalar','Qabul qilingan yuzalar','Uchburchaklar','Materiallar','Ochiq qirralar'],['Vertices','Faces','Accepted faces','Triangles','Materials','Boundary edges'])
+ $('grid').replaceChildren()
+ keys.forEach((key,i)=>{const a=document.createElement('article'),v=document.createElement('strong');v.textContent=report[key];a.append(v,titles[i]);$('grid').append(a)})
+ const msg={short:tr('Uchta nuqta yetishmaydi','Fewer than three vertices'),index:tr('Noto‘g‘ri nuqta indeksi','Invalid vertex reference'),vertex:tr('Noto‘g‘ri koordinata','Invalid coordinate'),repeat:tr('Yuzada indeks takrorlangan','Repeated vertex index'),duplicate:tr('Bir xil nuqtalar. Birinchi satr','Same vertex set. First line'),area:tr('Yuza vektori nol','Zero area vector'),edge:tr('Qirra ikkitadan ortiq yuzaga tegishli','Edge shared by more than two faces'),direction:tr('Qirra yo‘nalishi mos emas','Inconsistent winding'),empty:tr('Yuzalar yo‘q','No polygon faces'),range:tr('Son juda katta','Numeric overflow'),unfinished:tr('Satr tugallanmagan','Incomplete continuation')}
+ $('note').textContent=report.total>500?tr('Dastlabki 500 ta muammo ko‘rsatilgan.','Showing the first 500 issues.'):''
+ const table=$('table');table.replaceChildren();table.hidden=!report.total
+ function row(values,tag){const r=table.insertRow();for(const x of values){let c=document.createElement(tag);c.textContent=x;r.append(c)}}
+ row(tr(['Satr','Muammo','Tafsilot'],['Line','Issue','Detail']),'th')
+ for(const i of report.issues)row([i.line||'—',msg[i.code],i.detail],'td')
+}
+function run(f){
+ if(!f)return
+ if(worker)worker.terminate()
+ report=null;name=f.name
+ if(!/\.obj$/i.test(name)||f.size>15*1024*1024){state='bad';paint();return}
+ state='busy';paint()
+ const source=$('core').textContent
+ const url=source.trim()?URL.createObjectURL(new Blob([source],{type:'text/javascript'})):'inspector.js'
+ try{
+ const w=worker=new Worker(url)
+ function finish(r){if(w!==worker)return;w.terminate();report=r;state=r?'done':'fail';paint()}
+ w.onmessage=e=>finish(e.data.report);w.onerror=()=>finish(null);w.postMessage(f)
+ }catch{state='fail';paint()}
+ finally{if(source.trim())URL.revokeObjectURL(url)}
+}
+$('lang').onchange=e=>{lang=e.target.value;paint()}
+$('open').onclick=()=>$('file').click()
+$('file').onchange=e=>{run(e.target.files[0]);e.target.value=''}
+$('zone').ondragover=e=>{e.preventDefault();$('zone').classList.add('over')}
+$('zone').ondragleave=()=>$('zone').classList.remove('over')
+$('zone').ondrop=e=>{e.preventDefault();$('zone').classList.remove('over');run(e.dataTransfer.files[0])}
+$('demo').onclick=()=>run(new File(['v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3\nf 1 4 3\nf 3 2 1\nf 1 2 9\n'], 'sample.obj'))
+$('save').onclick=()=>{const a=document.createElement('a');a.download='obj-report.json';a.href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)}
+paint()
+</script></html>
